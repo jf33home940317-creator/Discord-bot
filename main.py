@@ -20,7 +20,7 @@ bot = commands.Bot(command_prefix='!', intents=intents)
 @bot.event
 async def on_ready():
     await bot.tree.sync()
-    print(f'Bot 已上線：{bot.user} [CI/CD 部署測試 v1]')
+    logging.info(f'Bot 已上線：{bot.user} [CI/CD 部署測試 v2]')
 
 @bot.tree.command(name='help', description='顯示所有指令說明')
 async def help_command(interaction: discord.Interaction):
