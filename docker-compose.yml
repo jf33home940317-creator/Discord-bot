@@ -5,3 +5,10 @@ services:
     env_file:
       - .env
     restart: unless-stopped
+    # 預設的 json-file driver 沒有大小上限，而這個 Bot 每次 gateway RESUME
+    # 都會寫一行，長期會吃掉磁碟。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
