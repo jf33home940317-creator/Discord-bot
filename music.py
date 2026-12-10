@@ -53,6 +53,9 @@ class MusicControls(discord.ui.View):
         super().__init__(timeout=3600)
         self.cog = cog
         self.guild = guild
+        # discord.py's View has no `message` attribute; on_timeout needs one
+        # even when the send that should have set it failed.
+        self.message: discord.Message | None = None
 
     async def on_timeout(self):
         for item in self.children:
@@ -646,17 +649,20 @@ class MusicCog(commands.Cog):
     # ── /play ─────────────────────────────────────────────────────────
     @app_commands.command(name='play', description='播放音樂（YouTube / Spotify 網址或歌名）')
     @app_commands.describe(query='歌名、YouTube 網址或 Spotify 網址')
+    @app_commands.guild_only()
     async def play(self, interaction: discord.Interaction, query: str):
         await self._play_impl(interaction, query, insert_next=False)
 
     # ── /playnext ─────────────────────────────────────────────────────
     @app_commands.command(name='playnext', description='插播 — 將歌曲插入佇列最前面，下一首播放')
     @app_commands.describe(query='歌名、YouTube 網址或 Spotify 網址')
+    @app_commands.guild_only()
     async def playnext(self, interaction: discord.Interaction, query: str):
         await self._play_impl(interaction, query, insert_next=True)
 
     # ── /skip ─────────────────────────────────────────────────────────
     @app_commands.command(name='skip', description='跳過目前這首歌')
+    @app_commands.guild_only()
     async def skip(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
         if vc and (vc.is_playing() or vc.is_paused()):
@@ -669,6 +675,7 @@ class MusicCog(commands.Cog):
 
     # ── /stop ─────────────────────────────────────────────────────────
     @app_commands.command(name='stop', description='停止播放並離開語音頻道')
+    @app_commands.guild_only()
     async def stop(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
         if vc:
@@ -682,6 +689,7 @@ class MusicCog(commands.Cog):
     # ── /queue ────────────────────────────────────────────────────────
     @app_commands.command(name='queue', description='顯示目前播放清單')
     @app_commands.describe(page='頁碼（每頁 10 首）')
+    @app_commands.guild_only()
     async def queue_cmd(self, interaction: discord.Interaction, page: int = 1):
         queue = list(self.get_queue(interaction.guild_id))
         now = self.now_playing.get(interaction.guild_id)
@@ -728,6 +736,7 @@ class MusicCog(commands.Cog):
     # ── /remove ───────────────────────────────────────────────────────
     @app_commands.command(name='remove', description='從播放清單移除指定位置的歌曲')
     @app_commands.describe(position='要移除的歌曲位置（從 1 開始，對應 /queue 顯示的編號）')
+    @app_commands.guild_only()
     async def remove(self, interaction: discord.Interaction, position: int):
         queue = self.get_queue(interaction.guild_id)
         if not queue:
@@ -748,6 +757,7 @@ class MusicCog(commands.Cog):
     # ── /remove-playlist ─────────────────────────────────────────────
     @app_commands.command(name='remove-playlist', description='移除佇列中整個 YouTube 播放清單')
     @app_commands.describe(tag='播放清單編號（不填則顯示清單列表）')
+    @app_commands.guild_only()
     async def remove_playlist(self, interaction: discord.Interaction, tag: int = None):
         queue = self.get_queue(interaction.guild_id)
         if not queue:
@@ -795,6 +805,7 @@ class MusicCog(commands.Cog):
 
     # ── /pause ────────────────────────────────────────────────────────
     @app_commands.command(name='pause', description='暫停播放')
+    @app_commands.guild_only()
     async def pause(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
         if vc and vc.is_playing():
@@ -806,6 +817,7 @@ class MusicCog(commands.Cog):
 
     # ── /resume ───────────────────────────────────────────────────────
     @app_commands.command(name='resume', description='繼續播放')
+    @app_commands.guild_only()
     async def resume(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
         if vc and vc.is_paused():
@@ -817,6 +829,7 @@ class MusicCog(commands.Cog):
 
     # ── /nowplaying ───────────────────────────────────────────────────
     @app_commands.command(name='nowplaying', description='顯示目前播放的歌曲')
+    @app_commands.guild_only()
     async def nowplaying(self, interaction: discord.Interaction):
         now = self.now_playing.get(interaction.guild_id)
         if now:
@@ -829,6 +842,7 @@ class MusicCog(commands.Cog):
 
     # ── /loop ─────────────────────────────────────────────────────────
     @app_commands.command(name='loop', description='切換循環播放模式')
+    @app_commands.guild_only()
     async def loop_cmd(self, interaction: discord.Interaction):
         guild_id = interaction.guild_id
         self.loop_mode[guild_id] = not self.loop_mode.get(guild_id, False)
@@ -837,6 +851,7 @@ class MusicCog(commands.Cog):
 
     # ── /shuffle ──────────────────────────────────────────────────────
     @app_commands.command(name='shuffle', description='隨機洗牌播放清單')
+    @app_commands.guild_only()
     async def shuffle(self, interaction: discord.Interaction):
         queue = self.get_queue(interaction.guild_id)
         if not queue:
@@ -851,6 +866,7 @@ class MusicCog(commands.Cog):
 
     # ── /autoplay ──────────────────────────────────────────────────────
     @app_commands.command(name='autoplay', description='切換自動推薦播放（佇列結束後自動播放相關歌曲）')
+    @app_commands.guild_only()
     async def autoplay_cmd(self, interaction: discord.Interaction):
         guild_id = interaction.guild_id
         self.autoplay[guild_id] = not self.autoplay.get(guild_id, True)
