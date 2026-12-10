@@ -83,6 +83,7 @@ class MusicControls(discord.ui.View):
     async def skip(self, interaction: discord.Interaction, button: discord.ui.Button):
         vc = self.guild.voice_client
         if vc and (vc.is_playing() or vc.is_paused()):
+            self.cog._request_skip(self.guild.id)
             vc.stop()
             await interaction.response.send_message('⏭️ 已跳過！', ephemeral=True)
         else:
@@ -142,6 +143,7 @@ class MusicCog(commands.Cog):
         self._prefetch: dict[int, tuple[str, str]] = {}      # gid -> (webpage_url, stream_url)
         self._prefetch_tasks: dict[int, asyncio.Task] = {}
         self._leave_tasks: dict[int, asyncio.Task] = {}      # empty-channel grace timers
+        self._skip_requests: set[int] = set()                # guilds whose next advance must ignore loop
         self.sp = spotipy.Spotify(auth_manager=SpotifyClientCredentials(
             client_id=os.getenv('SPOTIFY_CLIENT_ID'),
             client_secret=os.getenv('SPOTIFY_CLIENT_SECRET'),
@@ -166,10 +168,31 @@ class MusicCog(commands.Cog):
         self._text_channels.pop(guild_id, None)
         self._playlist_counter.pop(guild_id, None)
         self._play_locks.pop(guild_id, None)
+        self._skip_requests.discard(guild_id)
         self._prefetch.pop(guild_id, None)
         task = self._prefetch_tasks.pop(guild_id, None)
         if task and not task.done():
             task.cancel()
+
+    def _request_skip(self, guild_id: int):
+        """Mark the next playback advance as a skip.
+
+        Without this, loop mode re-resolves and replays the same track in
+        _play_next_async, so /skip (and the skip button) looked like a no-op
+        whenever /loop was on.
+        """
+        self._skip_requests.add(guild_id)
+
+    def _should_replay_current(self, guild_id: int) -> bool:
+        """Whether the current track should play again instead of advancing.
+
+        Consumes a pending skip request, so a skip makes loop mode yield
+        exactly once and the loop stays on for the track we move to.
+        """
+        if guild_id in self._skip_requests:
+            self._skip_requests.discard(guild_id)
+            return False
+        return bool(self.loop_mode.get(guild_id) and self.now_playing.get(guild_id))
 
     def _next_playlist_tag(self, guild_id: int) -> int:
         self._playlist_counter[guild_id] = self._playlist_counter.get(guild_id, 0) + 1
@@ -406,7 +429,7 @@ class MusicCog(commands.Cog):
             loop = asyncio.get_running_loop()
 
             # Loop mode: re-resolve and replay current track
-            if self.loop_mode.get(guild.id) and self.now_playing.get(guild.id):
+            if self._should_replay_current(guild.id):
                 track = self.now_playing[guild.id]
                 try:
                     url = await loop.run_in_executor(
@@ -637,6 +660,7 @@ class MusicCog(commands.Cog):
     async def skip(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
         if vc and (vc.is_playing() or vc.is_paused()):
+            self._request_skip(interaction.guild_id)
             vc.stop()
             await interaction.response.send_message('⏭️ 已跳過！')
         else:

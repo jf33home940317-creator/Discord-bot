@@ -1,19 +1,59 @@
-name: Deploy dcbot              # workflow 的名字（显示在 Actions 页）
+name: Deploy dcbot
 
-on:                             # ① 触发条件
+on:
   push:
-    branches: [ main ]          # 有人 push 到 main 分支就触发
+    branches: [ main ]
+  schedule:
+    # 每週一 02:00（台北，UTC+8）重建，目的是拉到最新的 yt-dlp
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
 
 jobs:
-  deploy:                       # 一个叫 deploy 的工作
-    runs-on: self-hosted        # ③ 在「你 VM 上的 runner」执行 ← 关键！
+  deploy:
+    runs-on: self-hosted
 
     steps:
-      - name: 拉最新程式码
-        run: cd ~/discord-bot && git pull
+      - name: 拉最新程式碼
+        run: cd ~/discord-bot && git pull --ff-only
 
-      - name: 重建并重启容器
-        run: cd ~/discord-bot && docker compose up -d --build
+      - name: 建置 image
+        run: |
+          cd ~/discord-bot
+          if [ "${{ github.event_name }}" = "push" ]; then
+            docker compose build --pull
+          else
+            # 定期／手動重建：繞過 build cache，讓 pip 重新解析未鎖版的 yt-dlp
+            docker compose build --pull --no-cache
+          fi
 
-      - name: 显示状态
-        run: cd ~/discord-bot && docker compose ps
+      - name: 重啟容器
+        run: cd ~/discord-bot && docker compose up -d
+
+      - name: 健康檢查
+        run: |
+          cd ~/discord-bot
+          started=$(docker inspect -f '{{.State.StartedAt}}' dcbot)
+          echo "容器啟動時間：$started"
+          for _ in $(seq 1 30); do
+            running=$(docker inspect -f '{{.State.Running}}' dcbot)
+            if [ "$running" != "true" ]; then
+              echo "::error::容器不在執行中（State.Running=$running）"
+              docker logs --tail 80 dcbot
+              exit 1
+            fi
+            if docker logs --since "$started" dcbot 2>&1 | grep -q '已上線'; then
+              echo "Bot 已連上 Discord。"
+              docker compose ps
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::等了 150 秒仍未看到上線訊息"
+          docker logs --since "$started" --tail 80 dcbot
+          exit 1
+
+      - name: 清理舊 image 與 build cache
+        if: github.event_name != 'push'
+        run: |
+          docker image prune -f
+          docker builder prune -f --filter until=168h
