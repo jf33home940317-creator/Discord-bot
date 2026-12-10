@@ -148,3 +148,154 @@ class TestPickBestMatch:
 
     def test_none_when_no_candidates(self):
         assert music.MusicCog._pick_best_match('偷偷愛', []) is None
+
+
+# ── Silent-track retry ────────────────────────────────────────────────
+#
+# YouTube occasionally answers a single stream URL with 403. ffmpeg then
+# exits before producing any audio, discord.py reports a clean finish, and
+# the bot moved straight on to the next track. A track that ends having
+# produced (almost) no audio is now re-resolved and retried once.
+
+NEXT = TRACK._replace(title='Next Song', webpage_url='https://www.youtube.com/watch?v=next1')
+
+
+class _FakeAudio:
+    """Stands in for FFmpegPCMAudio: yields `frames` frames then b''."""
+
+    def __init__(self, url='', frames=0):
+        self.url = url
+        self._left = frames
+        self.cleaned = False
+
+    def read(self):
+        if self._left > 0:
+            self._left -= 1
+            return b'\x00' * 3840
+        return b''
+
+    def is_opus(self):
+        return False
+
+    def cleanup(self):
+        self.cleaned = True
+
+
+class _FakeVoiceClient:
+    def __init__(self):
+        self.played = []
+
+    def is_playing(self):
+        return False
+
+    def is_paused(self):
+        return False
+
+    def play(self, source, after=None):
+        self.played.append(source)
+
+
+class _FakeVoiceGuild(_FakeGuild):
+    def __init__(self):
+        super().__init__()
+        self.voice_client = _FakeVoiceClient()
+
+
+def _ended(cog, frames):
+    """Pretend the current track just finished after producing `frames`."""
+    src = music._TrackedSource(_FakeAudio(frames=frames))
+    while src.read():
+        pass
+    cog._sources[GUILD] = src
+
+
+class TestTrackedSource:
+    def test_counts_only_frames_with_audio(self):
+        src = music._TrackedSource(_FakeAudio(frames=3))
+        while src.read():
+            pass
+        src.read()
+        assert src.frames == 3
+
+    def test_delegates_to_inner_source(self):
+        inner = _FakeAudio()
+        src = music._TrackedSource(inner)
+        assert src.is_opus() is False
+        src.cleanup()
+        assert inner.cleaned
+
+
+class TestShouldRetrySilent:
+    def test_retries_a_track_that_produced_no_audio(self, cog):
+        cog.now_playing[GUILD] = TRACK
+        _ended(cog, frames=0)
+        assert cog._should_retry_silent(GUILD) is True
+
+    def test_only_once_per_track(self, cog):
+        cog.now_playing[GUILD] = TRACK
+        _ended(cog, frames=0)
+        assert cog._should_retry_silent(GUILD) is True
+        _ended(cog, frames=0)
+        assert cog._should_retry_silent(GUILD) is False
+
+    def test_no_retry_after_real_playback(self, cog):
+        cog.now_playing[GUILD] = TRACK
+        _ended(cog, frames=music.MIN_AUDIBLE_FRAMES)
+        assert cog._should_retry_silent(GUILD) is False
+
+    def test_no_retry_when_user_skipped(self, cog):
+        """A skip right after starting is the user's choice, not a failure."""
+        cog.now_playing[GUILD] = TRACK
+        _ended(cog, frames=0)
+        cog._request_skip(GUILD)
+        assert cog._should_retry_silent(GUILD) is False
+        assert GUILD in cog._skip_requests, 'skip must still be honoured afterwards'
+
+    def test_no_retry_when_nothing_played(self, cog):
+        assert cog._should_retry_silent(GUILD) is False
+
+    def test_cleanup_forgets_playback_state(self, cog):
+        cog.now_playing[GUILD] = TRACK
+        _ended(cog, frames=0)
+        cog._cleanup_guild(GUILD)
+        assert GUILD not in cog._sources
+        assert GUILD not in cog._silent_retried
+
+
+class TestPlayNextAfterSilentTrack:
+    """The playback engine wiring, with Discord, ffmpeg and YouTube faked."""
+
+    @pytest.fixture
+    def engine(self, cog, monkeypatch):
+        monkeypatch.setattr(cog, 'fetch_stream_url', lambda url: 'fresh:' + url)
+        monkeypatch.setattr(cog, '_make_source', lambda url: _FakeAudio(url))
+        monkeypatch.setattr(cog, '_schedule_prefetch', lambda gid: None)
+        cog.autoplay[GUILD] = False
+        cog.now_playing[GUILD] = TRACK
+        cog.queues[GUILD] = music.deque([NEXT])
+        return cog, _FakeVoiceGuild()
+
+    def test_silent_track_is_retried_with_a_fresh_url(self, engine):
+        cog, guild = engine
+        _ended(cog, frames=0)
+        asyncio.run(cog._play_next_async(guild))
+        played = guild.voice_client.played
+        assert [s.inner.url for s in played] == ['fresh:' + TRACK.webpage_url]
+        assert cog.now_playing[GUILD] == TRACK
+        assert list(cog.queues[GUILD]) == [NEXT], 'queue must be untouched by a retry'
+
+    def test_moves_on_when_the_retry_is_silent_too(self, engine):
+        cog, guild = engine
+        _ended(cog, frames=0)
+        asyncio.run(cog._play_next_async(guild))   # retry
+        _ended(cog, frames=0)
+        asyncio.run(cog._play_next_async(guild))   # give up, play next
+        assert [s.inner.url for s in guild.voice_client.played] == [
+            'fresh:' + TRACK.webpage_url, 'fresh:' + NEXT.webpage_url]
+        assert cog.now_playing[GUILD] == NEXT
+
+    def test_normal_end_advances_without_retry(self, engine):
+        cog, guild = engine
+        _ended(cog, frames=music.MIN_AUDIBLE_FRAMES + 1)
+        asyncio.run(cog._play_next_async(guild))
+        assert [s.inner.url for s in guild.voice_client.played] == ['fresh:' + NEXT.webpage_url]

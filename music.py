@@ -51,6 +51,35 @@ YDL_BASE_OPTS = {
 TrackInfo = namedtuple('TrackInfo', ['title', 'url', 'duration', 'thumbnail', 'webpage_url', 'playlist_tag'])
 TrackInfo.__new__.__defaults__ = (None,)  # playlist_tag defaults to None
 
+# A track that ends having produced fewer frames than this (20ms each, so one
+# second of audio) is treated as a failed start rather than a finished song.
+MIN_AUDIBLE_FRAMES = 50
+
+
+class _TrackedSource(discord.AudioSource):
+    """Wraps an audio source and counts the frames it actually produced.
+
+    discord.py reports a track whose ffmpeg could not even open the stream
+    (e.g. YouTube answering 403) exactly like one that played to the end, so
+    the frame count is the only way to tell the two apart.
+    """
+
+    def __init__(self, inner: discord.AudioSource):
+        self.inner = inner
+        self.frames = 0
+
+    def read(self) -> bytes:
+        data = self.inner.read()
+        if data:
+            self.frames += 1
+        return data
+
+    def is_opus(self) -> bool:
+        return self.inner.is_opus()
+
+    def cleanup(self) -> None:
+        self.inner.cleanup()
+
 
 class MusicControls(discord.ui.View):
     def __init__(self, cog: 'MusicCog', guild: discord.Guild):
@@ -151,6 +180,8 @@ class MusicCog(commands.Cog):
         self._prefetch_tasks: dict[int, asyncio.Task] = {}
         self._leave_tasks: dict[int, asyncio.Task] = {}      # empty-channel grace timers
         self._skip_requests: set[int] = set()                # guilds whose next advance must ignore loop
+        self._sources: dict[int, _TrackedSource] = {}        # gid -> source of the current track
+        self._silent_retried: dict[int, str] = {}            # gid -> webpage_url already retried once
         self.sp = spotipy.Spotify(auth_manager=SpotifyClientCredentials(
             client_id=os.getenv('SPOTIFY_CLIENT_ID'),
             client_secret=os.getenv('SPOTIFY_CLIENT_SECRET'),
@@ -176,6 +207,8 @@ class MusicCog(commands.Cog):
         self._playlist_counter.pop(guild_id, None)
         self._play_locks.pop(guild_id, None)
         self._skip_requests.discard(guild_id)
+        self._sources.pop(guild_id, None)
+        self._silent_retried.pop(guild_id, None)
         self._prefetch.pop(guild_id, None)
         task = self._prefetch_tasks.pop(guild_id, None)
         if task and not task.done():
@@ -462,6 +495,40 @@ class MusicCog(commands.Cog):
         return await asyncio.get_running_loop().run_in_executor(
             None, self.fetch_stream_url, track.webpage_url)
 
+    def _make_source(self, url: str) -> discord.AudioSource:
+        return discord.FFmpegPCMAudio(url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
+
+    def _start_playback(self, guild: discord.Guild, vc: discord.VoiceClient,
+                        track: TrackInfo, url: str):
+        """Play `url` as `track`, tracking how much audio it produces."""
+        if self._silent_retried.get(guild.id) != track.webpage_url:
+            self._silent_retried.pop(guild.id, None)  # a different track: fresh retry budget
+        source = _TrackedSource(self._make_source(url))
+        self._sources[guild.id] = source
+        vc.play(source, after=lambda e: self.play_next(guild, e))
+
+    def _should_retry_silent(self, guild_id: int) -> bool:
+        """Whether the track that just ended failed to start and deserves one
+        more try with a freshly resolved stream URL.
+
+        YouTube now and then answers a single stream URL with 403; ffmpeg then
+        exits before producing audio and the song was skipped outright. A user
+        skip is not a failure, and a track is retried at most once.
+        """
+        source = self._sources.get(guild_id)
+        track = self.now_playing.get(guild_id)
+        if source is None or track is None:
+            return False
+        if source.frames >= MIN_AUDIBLE_FRAMES:
+            self._silent_retried.pop(guild_id, None)
+            return False
+        if guild_id in self._skip_requests:
+            return False
+        if self._silent_retried.get(guild_id) == track.webpage_url:
+            return False
+        self._silent_retried[guild_id] = track.webpage_url
+        return True
+
     def play_next(self, guild: discord.Guild, error=None):
         """Called from ffmpeg's after callback (worker thread). Schedules async work."""
         if error:
@@ -476,6 +543,22 @@ class MusicCog(commands.Cog):
 
             loop = asyncio.get_running_loop()
 
+            # Failed start: re-resolve and retry the same track once
+            if self._should_retry_silent(guild.id):
+                track = self.now_playing[guild.id]
+                log.warning('No audio from "%s" (%d frames); retrying once with a fresh URL',
+                            track.title, self._sources[guild.id].frames)
+                try:
+                    url = await loop.run_in_executor(
+                        None, self.fetch_stream_url, track.webpage_url)
+                except Exception:
+                    log.exception('Retry re-resolve failed: %s', track.title)
+                    # Fall through and move on
+                else:
+                    await self._ensure_stopped(vc)
+                    self._start_playback(guild, vc, track, url)
+                    return
+
             # Loop mode: re-resolve and replay current track
             if self._should_replay_current(guild.id):
                 track = self.now_playing[guild.id]
@@ -487,9 +570,7 @@ class MusicCog(commands.Cog):
                     # Fall through to try next from queue instead
                 else:
                     await self._ensure_stopped(vc)
-                    source = discord.FFmpegPCMAudio(
-                        url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
-                    vc.play(source, after=lambda e: self.play_next(guild, e))
+                    self._start_playback(guild, vc, track, url)
                     return
 
             queue = self.get_queue(guild.id)
@@ -530,9 +611,7 @@ class MusicCog(commands.Cog):
                     self.play_next(guild)
                     return
                 await self._ensure_stopped(vc)
-                source = discord.FFmpegPCMAudio(
-                    url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
-                vc.play(source, after=lambda e: self.play_next(guild, e))
+                self._start_playback(guild, vc, track, url)
                 self._schedule_prefetch(guild.id)  # warm up the following track
             else:
                 self._cleanup_guild(guild.id)
@@ -622,10 +701,7 @@ class MusicCog(commands.Cog):
                             return
                         self.now_playing[interaction.guild_id] = first
                         self._add_to_history(interaction.guild_id, first)
-                        source = discord.FFmpegPCMAudio(
-                            url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
-                        vc.play(source, after=lambda e: self.play_next(
-                            interaction.guild, e))
+                        self._start_playback(interaction.guild, vc, first, url)
                         if insert_next:
                             new_queue = deque(rest)
                             new_queue.extend(queue)
@@ -676,9 +752,7 @@ class MusicCog(commands.Cog):
                 else:
                     self.now_playing[interaction.guild_id] = track
                     self._add_to_history(interaction.guild_id, track)
-                    source = discord.FFmpegPCMAudio(
-                        track.url, executable=FFMPEG_EXECUTABLE, **FFMPEG_OPTIONS)
-                    vc.play(source, after=lambda e: self.play_next(interaction.guild, e))
+                    self._start_playback(interaction.guild, vc, track, track.url)
                     view = MusicControls(self, interaction.guild)
                     msg = await interaction.followup.send(
                         embed=self.make_embed(track), view=view)
