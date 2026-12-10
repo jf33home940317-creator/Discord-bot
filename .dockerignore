@@ -1,0 +1,27 @@
+# 機密：執行期由 docker-compose 的 env_file 注入，不該烤進 image 層
+.env
+.env.*
+
+# 版本控制與 CI
+.git
+.gitignore
+.github
+.dockerignore
+
+# 開發與測試
+test_*.py
+requirements-dev.txt
+docs/
+
+# Python 快取
+__pycache__/
+*.py[cod]
+
+# 僅本機 / 舊部署用（Windows、Oracle VM、Discloud）
+*.ps1
+*.bat
+bot_setup.sh
+discloud.config
+
+# 文件
+README.md

@@ -1,5 +1,5 @@
 discord.py[voice]==2.7.1
 python-dotenv==1.2.2
 spotipy==2.26.0
-yt_dlp==2026.7.4
+yt-dlp>=2026.7.4   # 刻意不鎖版：YouTube 擷取器需要常更新，每週定期重建會拉最新版
 PyNaCl
