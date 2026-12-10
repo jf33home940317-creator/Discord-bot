@@ -2,4 +2,8 @@ discord.py[voice]==2.7.1
 python-dotenv==1.2.2
 spotipy==2.26.0
 yt-dlp>=2026.7.4   # 刻意不鎖版：YouTube 擷取器需要常更新，每週定期重建會拉最新版
-PyNaCl
+# 語音相依套件鎖死版本：discord.py 2.7.1 只要求 davey>=0.1.0 沒有上限，
+# 重建 image 時會被裝成 2026-11 才出的 davey 0.2.0（從沒跟 2.7.1 一起測過），
+# 結果 Bot 顯示在播但頻道裡聽不到聲音。0.1.6 是線上用了好幾個月、有聲音的版本。
+davey==0.1.6
+PyNaCl==1.5.0
