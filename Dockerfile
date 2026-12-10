@@ -7,8 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+# -c 讓間接相依也固定在 constraints.txt 的版本（yt-dlp 除外）
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 COPY . .
 
