@@ -41,7 +41,10 @@ YDL_BASE_OPTS = {
     'no_warnings': True,
     'noplaylist': True,
     'socket_timeout': 30,
-    'extractor_args': {'youtube': {'player_client': ['android_vr']}},
+    # No player_client override: forcing android_vr made yt-dlp >= 2026.12
+    # return only format 18, whose URL googlevideo answers with 403, so every
+    # track ended instantly. yt-dlp's default client selection tracks
+    # YouTube's changes better than a hardcoded client.
 }
 
 TrackInfo = namedtuple('TrackInfo', ['title', 'url', 'duration', 'thumbnail', 'webpage_url', 'playlist_tag'])
