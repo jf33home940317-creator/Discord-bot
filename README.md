@@ -88,7 +88,31 @@ docker compose logs -f
 
 ### 自動部署
 
-`main` 分支有新的 commit 時，GitHub Actions 會在自架 runner 上拉取程式碼、重建 image 並重啟容器。
+GitHub Actions 在自架 runner 上執行，流程是：拉取程式碼 → 建置 image → **試播檢查** → 重啟容器 → **健康檢查**。
+
+- **觸發時機**：`main` 有新 commit 時；每週一 02:00（台北）定期重建一次以更新 yt-dlp；也可以在 Actions 頁面手動執行。
+- **試播檢查**（`smoke_test.py`）：用新 image 實際讀 5 秒音訊。失敗就停在這一步，舊容器繼續服務，壞掉的版本不會上線。
+- **健康檢查**：等新容器在日誌印出「已上線」，150 秒內沒看到就讓這次部署失敗。
+
+這兩道檢查抓不到「Bot 在送聲音、但頻道裡聽不到」這種狀況，所以升級語音相關套件後，請實際進語音頻道聽一次。
+
+## 升級相依套件
+
+- **yt-dlp**：不鎖版本，每週自動更新，不需要手動處理。
+- **其他所有 Python 套件**（含間接相依）：版本固定在 `constraints.txt`，重建 image 也不會變。
+
+要升級時（例如 discord.py 出了新版）：
+
+1. 修改 `requirements.txt` 裡的版本。**discord.py 和 davey 要一起升**：davey 負責語音加密，版本跟 discord.py 對不上時 Bot 會顯示在播、但頻道裡沒有聲音，而且日誌不會有任何錯誤。
+2. 在伺服器的專案目錄裡，用乾淨的容器重新產生版本清單：
+
+   ```bash
+   docker run --rm -v "$PWD":/src -w /src python:3.12-slim sh -c \
+     'pip install -q --root-user-action=ignore -r requirements.txt && pip freeze | grep -viE "^(yt-dlp|pip)=="'
+   ```
+
+   用輸出取代 `constraints.txt` 裡的版本行，保留最上面的說明。
+3. 開 PR 合併。部署完成後，**進語音頻道實際聽一次**。
 
 ## 專案結構
 
@@ -96,6 +120,8 @@ docker compose logs -f
 main.py                   # Bot 進入點、/help 指令
 music.py                  # 音樂播放核心（MusicCog + MusicControls）
 requirements.txt          # Python 依賴
+constraints.txt           # 所有套件的確切版本（yt-dlp 除外）
+smoke_test.py             # 部署前的試播檢查
 Dockerfile                # 容器映像
 docker-compose.yml        # 部署設定（env_file、重啟策略、日誌上限）
 .github/workflows/        # 自動部署
