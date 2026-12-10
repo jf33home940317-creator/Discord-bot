@@ -4,6 +4,7 @@ These cover the pure state decisions in the playback engine (no Discord
 gateway, no ffmpeg, no network), which is where the skip/loop interaction
 lives.
 """
+import asyncio
 import os
 
 import pytest
@@ -25,6 +26,13 @@ TRACK = music.TrackInfo(
     thumbnail='https://i.ytimg.com/vi/abc123/hqdefault.jpg',
     webpage_url='https://www.youtube.com/watch?v=abc123',
 )
+
+
+class _FakeGuild:
+    """Stands in for discord.Guild; MusicControls only stores it."""
+
+    def __init__(self, guild_id: int = GUILD):
+        self.id = guild_id
 
 
 @pytest.fixture
@@ -80,3 +88,31 @@ class TestShouldReplayCurrent:
         cog.loop_mode[GUILD] = True
         cog.now_playing[GUILD] = TRACK
         assert cog._should_replay_current(GUILD) is True
+
+
+class TestGuildOnly:
+    """Slash commands must be guild-only.
+
+    In a DM interaction.guild is None, so every handler that reaches for
+    interaction.guild.voice_client or interaction.user.voice raised
+    AttributeError and Discord showed "the application did not respond".
+    """
+
+    def test_every_cog_command_is_guild_only(self, cog):
+        commands_ = cog.get_app_commands()
+        assert commands_, 'cog registered no app commands'
+        not_guild_only = [c.name for c in commands_ if not c.guild_only]
+        assert not_guild_only == []
+
+
+class TestMusicControlsMessage:
+    def test_message_defaults_to_none(self, cog):
+        """View.message is not provided by discord.py, so __init__ must set it."""
+        view = music.MusicControls(cog, _FakeGuild())
+        assert view.message is None
+
+    def test_on_timeout_without_message_does_not_raise(self, cog):
+        """on_timeout reads self.message; it must not blow up when a send failed."""
+        view = music.MusicControls(cog, _FakeGuild())
+        asyncio.run(view.on_timeout())
+        assert all(item.disabled for item in view.children)

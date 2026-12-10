@@ -20,9 +20,10 @@ bot = commands.Bot(command_prefix='!', intents=intents)
 @bot.event
 async def on_ready():
     await bot.tree.sync()
-    logging.info(f'Bot 已上線：{bot.user} [CI/CD 部署測試 v2]')
+    logging.info('Bot 已上線：%s', bot.user)
 
 @bot.tree.command(name='help', description='顯示所有指令說明')
+@app_commands.guild_only()
 async def help_command(interaction: discord.Interaction):
     embed = discord.Embed(title='🎵 佐為音樂 Bot', color=discord.Color.blue())
 
@@ -78,9 +79,42 @@ async def help_command(interaction: discord.Interaction):
     embed.set_footer(text='播放時也可以直接用訊息下方的按鈕操作 ⏸️ ⏭️ 🔁 🔀 ⏹️')
     await interaction.response.send_message(embed=embed)
 
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction,
+                               error: app_commands.AppCommandError):
+    """Always answer the user.
+
+    Without this, any unhandled exception left the interaction unanswered
+    and Discord showed the unhelpful "application did not respond".
+    """
+    if isinstance(error, app_commands.NoPrivateMessage):
+        message = '❌ 這個指令只能在伺服器的頻道使用，私訊無法操作。'
+    elif isinstance(error, app_commands.CommandOnCooldown):
+        message = f'⏳ 指令冷卻中，請等 {error.retry_after:.0f} 秒後再試。'
+    elif isinstance(error, app_commands.CheckFailure):
+        message = '❌ 你沒有權限執行這個指令。'
+    else:
+        # Only genuine faults are worth a stack trace; the cases above are
+        # ordinary user mistakes.
+        logging.error(
+            'Unhandled error in /%s',
+            interaction.command.name if interaction.command else '?',
+            exc_info=error,
+        )
+        message = '❌ 指令執行時發生錯誤，請稍後再試。'
+
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException:
+        logging.warning('Could not deliver the error message to the user.')
+
 async def main():
     async with bot:
         await bot.load_extension('music')
         await bot.start(os.getenv('DISCORD_TOKEN'))
 
-asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main())
