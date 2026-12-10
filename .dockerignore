@@ -25,3 +25,4 @@ discloud.config
 
 # 文件
 README.md
+smoke_test.py

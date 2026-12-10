@@ -26,6 +26,11 @@ jobs:
             docker compose build --pull --no-cache
           fi
 
+      - name: 試播檢查
+        # 用新 image 實際播 5 秒。失敗就停在這裡，舊容器繼續跑，
+        # 壞掉的 yt-dlp 不會取代能用的 Bot。
+        run: cd ~/discord-bot && docker run --rm -i --entrypoint python discord-bot-dcbot - < smoke_test.py
+
       - name: 重啟容器
         run: cd ~/discord-bot && docker compose up -d
 
