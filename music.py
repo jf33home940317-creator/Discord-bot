@@ -12,6 +12,7 @@ import spotipy
 from spotipy.oauth2 import SpotifyClientCredentials
 import yt_dlp
 from collections import deque, namedtuple
+from urllib.parse import quote
 
 log = logging.getLogger('music')
 
@@ -269,13 +270,54 @@ class MusicCog(commands.Cog):
         with yt_dlp.YoutubeDL(opts) as ydl:
             return ydl.extract_info(query, download=False)
 
+    @staticmethod
+    def _pick_best_match(query: str, entries: list) -> str | None:
+        """Pick a video id from search candidates: the first whose title
+        contains the query (ignoring case, spacing and punctuation), else the
+        first candidate. None if there are no usable candidates."""
+        def norm(text: str) -> str:
+            return re.sub(r'\W+', '', text or '').casefold()
+
+        candidates = [e for e in entries if e and e.get('id')]
+        if not candidates:
+            return None
+        wanted = norm(query)
+        for e in candidates:
+            if wanted and wanted in norm(e.get('title')):
+                return e['id']
+        return candidates[0]['id']
+
+    def _music_search(self, query: str) -> str | None:
+        """Search YouTube Music (songs, then videos) and return a video id.
+
+        Fallback for when plain YouTube search comes back empty: signed out,
+        YouTube replaces the results for some queries (e.g. 偷偷愛) with a
+        "Confirm your age" prompt, while YouTube Music still answers them.
+        """
+        entries = []
+        for section in ('songs', 'videos'):
+            url = f'https://music.youtube.com/search?q={quote(query)}#{section}'
+            try:
+                info = self._extract(url, flat=True, playlist=True, playlistend=5)
+            except Exception as e:
+                log.warning('YouTube Music search (%s) failed for %r: %s', section, query, e)
+                continue
+            entries.extend(info.get('entries') or [])
+        return self._pick_best_match(query, entries)
+
     def fetch_audio(self, query: str) -> TrackInfo:
         """Resolve metadata + stream URL for a single track (immediate play)."""
-        if not query.startswith('http'):
+        search_terms = None if query.startswith('http') else query
+        if search_terms is not None:
             query = f'ytsearch1:{query}'
         info = self._extract(query)
         if 'entries' in info:
             entries = [e for e in info['entries'] if e]
+            if not entries and search_terms is not None:
+                log.info('YouTube search empty for %r, trying YouTube Music', search_terms)
+                vid = self._music_search(search_terms)
+                if vid:
+                    entries = [self._extract(f'https://www.youtube.com/watch?v={vid}')]
             if not entries:
                 raise RuntimeError('No search results')
             info = entries[0]

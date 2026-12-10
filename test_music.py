@@ -116,3 +116,35 @@ class TestMusicControlsMessage:
         view = music.MusicControls(cog, _FakeGuild())
         asyncio.run(view.on_timeout())
         assert all(item.disabled for item in view.children)
+
+
+class TestPickBestMatch:
+    """Choosing among YouTube Music fallback results.
+
+    YouTube hides plain search results behind "Confirm your age" for some
+    queries (e.g. 偷偷愛) when signed out, so the bot falls back to YouTube
+    Music search and has to pick one of its song/video candidates.
+    """
+
+    def test_prefers_title_containing_the_query(self):
+        entries = [
+            {'id': 'a', 'title': '輕熟女27&我只在乎你'},
+            {'id': 'b', 'title': '無法度按捺'},
+            {'id': 'c', 'title': '無法度安捺 x 輕熟女27'},
+        ]
+        assert music.MusicCog._pick_best_match('無法度安捺 x 輕熟女27', entries) == 'c'
+
+    def test_match_ignores_spacing_punctuation_and_case(self):
+        entries = [{'id': 'a', 'title': 'Other'}, {'id': 'b', 'title': 'Never Gonna Give You Up!'}]
+        assert music.MusicCog._pick_best_match('never gonna  give you up', entries) == 'b'
+
+    def test_falls_back_to_first_candidate(self):
+        entries = [{'id': 'a', 'title': '偷偷爱'}, {'id': 'b', 'title': 'something else'}]
+        assert music.MusicCog._pick_best_match('偷偷愛', entries) == 'a'
+
+    def test_skips_empty_and_idless_entries(self):
+        entries = [None, {'title': '偷偷愛'}, {'id': 'x', 'title': '偷偷愛'}]
+        assert music.MusicCog._pick_best_match('偷偷愛', entries) == 'x'
+
+    def test_none_when_no_candidates(self):
+        assert music.MusicCog._pick_best_match('偷偷愛', []) is None
